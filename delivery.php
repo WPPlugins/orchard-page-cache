@@ -13,7 +13,6 @@ final class Orchard_Page_Delivery {
 	private static $context = array();
 	private static $initial = array();
 	private static $guest_nonce = false;
-	private static $mobile_dependent = false;
 	private static $dependencies_registered = true;
 
 	private static $observed = array();
@@ -41,20 +40,7 @@ final class Orchard_Page_Delivery {
 			add_filter( 'posts_pre_query', array( __CLASS__, 'observe_page_query' ), PHP_INT_MAX, 2 );
 			add_action( 'pre_get_terms', array( __CLASS__, 'observe_term_listing' ), PHP_INT_MAX );
 			add_filter( 'get_meta_sql', array( __CLASS__, 'observe_meta_query' ), 0, 3 );
-			if ( did_filter( 'wp_is_mobile' ) > 0 ) {
-				self::$mobile_dependent = true;
-			}
-			add_filter( 'wp_is_mobile', array( __CLASS__, 'observe_mobile' ), 0 );
 		}
-	}
-
-	public static function observe_mobile( $is_mobile ) {
-		self::$mobile_dependent = true;
-		return $is_mobile;
-	}
-
-	private static function is_mobile_dependent() {
-		return self::$mobile_dependent || did_filter( 'wp_is_mobile' ) > 0;
 	}
 
 	private static function dependency( $name, $metadata = true, $reader_revision = null ) {
@@ -394,7 +380,7 @@ REGEX;
 	}
 
 	private static function candidate() {
-		if ( self::$guest_nonce || self::is_mobile_dependent() || isset( $_SERVER['HTTP_DNT'] ) || isset( $_SERVER['HTTP_SEC_GPC'] ) || ! orchard_page_cache_reload_headers_ok() || ! orchard_page_cache_forwarded_headers_ok( null, true ) || ( orchard_page_cache_request_value( 'REQUEST_METHOD' ) ) !== 'GET' || ! orchard_page_cache_cookies_ok( self::$settings['cookie_names'], self::$settings['cookie_exclusions'] ) || is_user_logged_in() ||
+		if ( self::$guest_nonce || did_filter( 'wp_is_mobile' ) > 0 || isset( $_SERVER['HTTP_DNT'] ) || isset( $_SERVER['HTTP_SEC_GPC'] ) || ! orchard_page_cache_reload_headers_ok() || ! orchard_page_cache_forwarded_headers_ok( null, true ) || ( orchard_page_cache_request_value( 'REQUEST_METHOD' ) ) !== 'GET' || ! orchard_page_cache_cookies_ok( self::$settings['cookie_names'], self::$settings['cookie_exclusions'] ) || is_user_logged_in() ||
 			( defined( 'DONOTCACHEPAGE' ) && DONOTCACHEPAGE ) || is_admin() || wp_doing_ajax() || wp_doing_cron() ||
 			( defined( 'REST_REQUEST' ) && REST_REQUEST ) || ( defined( 'XMLRPC_REQUEST' ) && XMLRPC_REQUEST ) ||
 			is_preview() || is_search() || is_feed() || is_embed() || is_trackback() || is_404() || is_customize_preview() ||
@@ -565,6 +551,9 @@ REGEX;
 
 	public static function enqueue_media() {
 		$observer = self::$settings['lazy_images'] && 'observer' === self::$settings['image_mode'];
+		if ( self::$settings['lazy_images'] && 'viewport' === self::$settings['image_mode'] ) {
+			wp_enqueue_script( 'orchard-page-cache-viewport', plugins_url( 'viewport.js', __FILE__ ), array(), substr( hash_file( 'sha256', __DIR__ . '/viewport.js' ), 0, 8 ), array( 'strategy' => 'defer' ) );
+		}
 		if ( $observer || self::$settings['lazy_videos'] ) {
 			wp_enqueue_script( 'orchard-page-cache-media', plugins_url( 'video.js', __FILE__ ), array(), ORCHARD_CACHE_RELEASE, array( 'strategy' => 'defer' ) );
 		}
@@ -635,7 +624,7 @@ REGEX;
 				header( 'X-Orchard-Bypass: token' );
 			} elseif ( self::$dependency_limit ) {
 				header( 'X-Orchard-Bypass: dependencies' );
-			} elseif ( self::is_mobile_dependent() ) {
+			} elseif ( did_filter( 'wp_is_mobile' ) > 0 ) {
 				header( 'X-Orchard-Bypass: mobile' );
 			}
 		}
@@ -783,6 +772,7 @@ REGEX;
 		$media_script = wp_script_is( 'orchard-page-cache-media', 'done' );
 		$media_style = wp_style_is( 'orchard-page-cache-media', 'done' );
 		$observer = $media_script && $media_style && 'observer' === self::$settings['image_mode'];
+		$viewport = 'viewport' === self::$settings['image_mode'] && wp_script_is( 'orchard-page-cache-viewport', 'done' );
 		$template_depth = 0;
 		while ( $tags->next_tag( array( 'tag_closers' => 'visit' ) ) ) {
 			$name = $tags->get_tag();
@@ -802,10 +792,16 @@ REGEX;
 			}
 			if ( $name === 'IMG' ) {
 				$loading = $tags->get_attribute( 'loading' );
-				$eligible_loading = $loading === null || ( $observer && strtolower( (string) $loading ) === 'lazy' );
+				$eligible_loading = $loading === null || ( ( $observer || $viewport ) && strtolower( (string) $loading ) === 'lazy' );
 				if ( self::$settings['lazy_images'] && $eligible_loading && $tags->get_attribute( 'data-orchard-keep' ) === null &&
 					strtolower( (string) $tags->get_attribute( 'fetchpriority' ) ) !== 'high' &&
 					! preg_match( '/hero|logo|banner|above-fold|skip-lazy/i', (string) $tags->get_attribute( 'class' ) ) ) {
+					if ( $viewport ) {
+						$tags->set_attribute( 'data-orchard-viewport', '' );
+						if ( null !== $loading ) {
+							continue;
+						}
+					}
 					++$images;
 					if ( $images > ( self::$settings['fixed_skip'] ? (int) self::$settings['eager_images'] : 0 ) ) {
 						$tags->set_attribute( 'loading', 'lazy' );
